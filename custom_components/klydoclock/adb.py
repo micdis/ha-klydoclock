@@ -13,6 +13,7 @@ from adb_shell.auth.sign_pythonrsa import PythonRSASigner
 _LOGGER = logging.getLogger(__name__)
 
 TIMEOUT = 15
+CLOSE_TIMEOUT = 3
 
 
 class KlydoConnectionError(Exception):
@@ -89,8 +90,11 @@ class KlydoAdb:
         device, self._device = self._device, None
         if device is not None:
             try:
-                await device.close()
-            except Exception:  # noqa: BLE001
+                # After a read timeout the peer may not answer at all; never
+                # let closing the dead connection hold up the next attempt.
+                async with asyncio.timeout(CLOSE_TIMEOUT):
+                    await device.close()
+            except Exception:  # noqa: BLE001 - includes TimeoutError
                 pass
 
     async def _call(self, method: str, command: str, decode: bool):

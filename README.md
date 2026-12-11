@@ -32,7 +32,9 @@ is open on the local network and allows root.
 
 - **Control** replays the keys of the original remote (`input keyevent`).
 - **State** is read every 10 seconds from the app's settings store; klydo and
-  artist names come from the app's database.
+  artist names come from the app's database. Over WLAN a read times out now
+  and then while the clock keeps running; the entities keep their last state
+  and only turn unavailable after three failed reads in a row.
 - **Display mode** steps through the sleep-key cycle
   (bright → medium → dim → night → off → bright) and checks after every press
   that the clock followed.

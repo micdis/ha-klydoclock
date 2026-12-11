@@ -6,6 +6,9 @@ DOMAIN = "klydoclock"
 
 DEFAULT_PORT = 5555
 SCAN_INTERVAL = timedelta(seconds=10)
+# A single failed poll keeps the last state; entities turn unavailable only
+# when this many polls in a row have failed (about half a minute or more).
+FAILURES_BEFORE_UNAVAILABLE = 3
 CATALOG_MIN_REFRESH = timedelta(minutes=10)
 
 PACKAGE = "com.klydoclock"
