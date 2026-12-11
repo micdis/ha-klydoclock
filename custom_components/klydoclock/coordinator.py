@@ -31,6 +31,7 @@ from .const import (
     DISPLAY_NIGHT,
     DISPLAY_OFF,
     DOMAIN,
+    FAILURES_BEFORE_UNAVAILABLE,
     KEY_ENTER,
     KEY_FAVORITE,
     KEY_INFO,
@@ -144,6 +145,7 @@ class KlydoCoordinator(DataUpdateCoordinator[KlydoState]):
         self._catalog_loaded: datetime | None = None
         self._nav_task: asyncio.Task | None = None
         self._night_pending = False
+        self._failures = 0
 
     async def _load_catalog(self) -> None:
         database = await self.adb.read_file(DATABASE_PATH)
@@ -172,6 +174,32 @@ class KlydoCoordinator(DataUpdateCoordinator[KlydoState]):
         _LOGGER.debug("Loaded %s klydos from the clock", len(self.catalog))
 
     async def _async_update_data(self) -> KlydoState:
+        """Poll the clock, riding out short outages on the last known state.
+
+        Over WLAN a single read times out now and then while the clock itself
+        keeps running. Failing the poll right away would turn every entity
+        unavailable for one poll interval or two, so the last state is kept
+        until FAILURES_BEFORE_UNAVAILABLE polls in a row have failed. Each
+        failed read drops the ADB connection; the next poll opens a new one.
+        """
+        try:
+            state = await self._async_fetch_state()
+        except UpdateFailed as err:
+            self._failures += 1
+            if self.data is None or self._failures >= FAILURES_BEFORE_UNAVAILABLE:
+                raise
+            _LOGGER.debug(
+                "Klydoclock poll failed (%s of %s), keeping the last state: %s",
+                self._failures,
+                FAILURES_BEFORE_UNAVAILABLE,
+                err,
+            )
+            return self.data
+        self._failures = 0
+        return state
+
+    async def _async_fetch_state(self) -> KlydoState:
+        """Read the clock's state now; raise UpdateFailed if that fails."""
         try:
             raw = await self.adb.read_file(SETTINGS_PATH)
             if not raw:
@@ -221,7 +249,7 @@ class KlydoCoordinator(DataUpdateCoordinator[KlydoState]):
         """
         if keycode != KEY_SLEEP:
             try:
-                state = await self._async_update_data()
+                state = await self._async_fetch_state()
             except UpdateFailed as err:
                 raise HomeAssistantError(f"Klydoclock: {err}") from err
             if state.display_mode != DISPLAY_OFF:
@@ -272,11 +300,11 @@ class KlydoCoordinator(DataUpdateCoordinator[KlydoState]):
         position leads to endless corrections.
         """
         await asyncio.sleep(1.0)
-        state = await self._async_update_data()
+        state = await self._async_fetch_state()
         marker = (state.klydo_id, state.settings.get("klydo_time"))
         for _ in range(12):
             await asyncio.sleep(1.2)
-            state = await self._async_update_data()
+            state = await self._async_fetch_state()
             current = (state.klydo_id, state.settings.get("klydo_time"))
             if current == marker:
                 return state
@@ -330,7 +358,7 @@ class KlydoCoordinator(DataUpdateCoordinator[KlydoState]):
         if not await self._ensure_video(klydo.main_loop, data):
             return
         try:
-            state = await self._async_update_data()
+            state = await self._async_fetch_state()
         except UpdateFailed as err:
             raise HomeAssistantError(f"Klydoclock: {err}") from err
         if state.klydo_id == klydo_id and state.display_mode != DISPLAY_OFF:
@@ -607,7 +635,7 @@ class KlydoCoordinator(DataUpdateCoordinator[KlydoState]):
 
     async def _step_display_to(self, target: str) -> None:
         """Sleep-key stepping; the caller holds the display lock."""
-        state = await self._async_update_data()
+        state = await self._async_fetch_state()
         # One full cycle is five presses; allow one spare.
         for _ in range(len(DISPLAY_MODES) + 1):
             if state.display_mode == target:
@@ -616,7 +644,7 @@ class KlydoCoordinator(DataUpdateCoordinator[KlydoState]):
             await self.adb.keyevent(KEY_SLEEP)
             for _ in range(12):  # the app persists a change within ~0.3 s
                 await asyncio.sleep(0.35)
-                state = await self._async_update_data()
+                state = await self._async_fetch_state()
                 if state.display_stamp != stamp:
                     break
             else:
@@ -631,7 +659,7 @@ class KlydoCoordinator(DataUpdateCoordinator[KlydoState]):
         otherwise swallowed. A cancelled job leaves the return to night mode
         to the job that replaced it; with stay_awake nobody returns to it.
         """
-        state = await self._async_update_data()
+        state = await self._async_fetch_state()
         if state.display_mode == DISPLAY_OFF:
             raise HomeAssistantError("Klydoclock: the display is off")
         restore = True
@@ -641,7 +669,7 @@ class KlydoCoordinator(DataUpdateCoordinator[KlydoState]):
                 await self.adb.keyevent(KEY_MENU)
                 for _ in range(12):
                     await asyncio.sleep(0.5)
-                    state = await self._async_update_data()
+                    state = await self._async_fetch_state()
                     if state.display_mode != DISPLAY_NIGHT:
                         break
                 else:
